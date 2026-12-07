@@ -168,7 +168,8 @@ class VOC_TopicLabeler(nn.Module):
     The Lightning checkpoint (about 9.4GB) holds the weights (about 3.1GB) plus Adam optimizer
     states (about 6.3GB) that inference never uses. Reading it with mmap=True maps the file
     instead of copying it into RAM, so only the weights copied by load_state_dict are read.
-    Peak RAM drops from about 12.5GB to about 3-4GB, which fits a standard Colab runtime.
+    Measured on 12.7GB Colab runtimes: the old code was killed at about 11.1GB of process memory,
+    the new code peaks at about 4.8-5.6GB (plus mapped file pages that the OS can drop under pressure).
     """
     kwargs.setdefault('pretrained', False)
     model = cls(**kwargs)
