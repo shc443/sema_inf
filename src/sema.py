@@ -7,6 +7,8 @@ Korean Voice of Customer sentiment analysis using DeBERTa
 import os
 import re
 import pickle
+import shutil
+import tempfile
 import numpy as np
 import pandas as pd
 from collections import Counter
@@ -99,13 +101,19 @@ class VOC_DataModule:
     return DataLoader(self.test_dataset, batch_size=self.batch_size)
 
 class VOC_TopicLabeler(nn.Module):
-  def __init__(self, n_classes=None, n_training_steps=None, n_warmup_steps=10000, model = None):
+  def __init__(self, n_classes=None, n_training_steps=None, n_warmup_steps=10000, model = None, pretrained=True):
     super().__init__()
     # self.config = config
 
     self.config = AutoConfig.from_pretrained('{model}'.format(model = model), output_hidden_states=True)
-    self.model = AutoModelForMaskedLM.from_pretrained('{model}'.format(model = model), config=self.config)
-    
+    if pretrained:
+      self.model = AutoModelForMaskedLM.from_pretrained('{model}'.format(model = model), config=self.config)
+    else:
+      # Structure only: load_from_checkpoint overwrites every weight, so skip the 1.56GB pretrained download.
+      # from_config follows the config's bfloat16 dtype; .float() matches from_pretrained's float32 default
+      # (the only unsaved buffer, position_ids, is int64 and is left untouched).
+      self.model = AutoModelForMaskedLM.from_config(self.config).float()
+
     self.classifier = nn.Linear(self.model.config.hidden_size, n_classes)
     self.n_training_steps = n_training_steps
     self.n_warmup_steps = n_warmup_steps
@@ -117,44 +125,69 @@ class VOC_TopicLabeler(nn.Module):
     self.training_step_outputs = []
 
 
+  def _classify(self, cls_hidden):
+    return self.classifier(self.dropout(self.activation(self.dense(cls_hidden))))
+
   def forward(self, input_ids, attention_mask, labels=None):
     output = self.model(input_ids, attention_mask=attention_mask)
     last_hidden_state = output.hidden_states[-1]
-    pooled_output = self.classifier(self.dropout(self.activation(self.dense(last_hidden_state[:,0]))))
+    pooled_output = self._classify(last_hidden_state[:,0])
     loss = 0
     if labels is not None:
         loss = self.criterion(pooled_output, labels)
     return loss, torch.sigmoid(pooled_output)
 
   def predict(self, dataloader, device='cuda'):
-    """Run inference on a dataloader"""
+    """Run inference on a dataloader.
+
+    Gives the same probabilities as forward(), with two shortcuts that matter on CPU:
+    - padding columns that no row in the batch uses are dropped (the dataset pads every row to max_token_len);
+    - only the encoder runs, because the classifier reads the last layer's [CLS] vector and never
+      needs the masked-LM head's 64,100-word scores.
+    """
     self.eval()
     predictions = []
-    
+    encoder = self.model.base_model
+
     with torch.no_grad():
-      for batch in dataloader:
-        input_ids = batch["input_ids"].to(device)
-        attention_mask = batch["attention_mask"].to(device)
-        
-        loss, outputs = self(input_ids, attention_mask)
-        predictions.append(outputs.cpu())
-    
+      for batch in tqdm(dataloader, desc="Inference", unit="batch"):
+        attention_mask = batch["attention_mask"]
+        used = attention_mask.any(dim=0)
+        input_ids = batch["input_ids"][:, used].to(device)
+        attention_mask = attention_mask[:, used].to(device)
+
+        hidden = encoder(input_ids, attention_mask=attention_mask, output_hidden_states=False).last_hidden_state
+        predictions.append(torch.sigmoid(self._classify(hidden[:, 0])).cpu())
+
     return predictions
-  
+
   @classmethod
   def load_from_checkpoint(cls, checkpoint_path, **kwargs):
-    """Load model from checkpoint file"""
-    checkpoint = torch.load(checkpoint_path, map_location='cpu')
-    
-    # Create model instance
+    """Load model from checkpoint file.
+
+    The Lightning checkpoint (about 9.4GB) holds the weights (about 3.1GB) plus Adam optimizer
+    states (about 6.3GB) that inference never uses. Reading it with mmap=True maps the file
+    instead of copying it into RAM, so only the weights copied by load_state_dict are read.
+    Peak RAM drops from about 12.5GB to about 3-4GB, which fits a standard Colab runtime.
+    """
+    kwargs.setdefault('pretrained', False)
     model = cls(**kwargs)
-    
-    # Load state dict
-    if 'state_dict' in checkpoint:
-      model.load_state_dict(checkpoint['state_dict'])
-    else:
-      model.load_state_dict(checkpoint)
-    
+
+    try:
+      checkpoint = torch.load(checkpoint_path, map_location='cpu', mmap=True, weights_only=False)
+    except Exception as e:
+      # Some mounted filesystems refuse memory-mapping; a copy on the local disk can always be mapped.
+      local_copy = os.path.join(tempfile.gettempdir(), os.path.basename(checkpoint_path))
+      print(f"mmap load failed ({e}); copying the checkpoint to {local_copy} and retrying")
+      if not os.path.exists(local_copy) or os.path.getsize(local_copy) != os.path.getsize(checkpoint_path):
+        shutil.copyfile(checkpoint_path, local_copy)
+      checkpoint = torch.load(local_copy, map_location='cpu', mmap=True, weights_only=False)
+
+    state_dict = checkpoint['state_dict'] if 'state_dict' in checkpoint else checkpoint
+    # strict=True: with pretrained=False every weight starts random, so a missing key must fail loudly.
+    model.load_state_dict(state_dict, strict=True)
+    del checkpoint, state_dict
+
     return model
 
 def findall_vec(key,voc):

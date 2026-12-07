@@ -151,7 +151,8 @@ class SemaColabCLI:
             # Import here to avoid circular imports
             sys.path.append('.')
             from src.sema import VOC_TopicLabeler
-            
+
+            print("🔧 학습된 모델을 불러오는 중입니다. 드라이브에서 읽느라 몇 분 걸릴 수 있으니 기다려 주세요.")
             self.model = VOC_TopicLabeler.load_from_checkpoint(
                 checkpoint_path=checkpoint_path,
                 n_classes=len(self.label_columns),
@@ -162,7 +163,9 @@ class SemaColabCLI:
                 self.model = self.model.cuda()
                 print("✅ Model moved to GPU")
             else:
-                print("⚠️ GPU not available, using CPU")
+                print("⚠️ GPU가 연결되지 않아 CPU로 분석합니다. GPU보다 시간이 훨씬 오래 걸립니다.")
+                print("   분석 중 나오는 'Inference' 진행 막대에 남은 시간이 표시되니, 끝날 때까지 이 창을 닫지 마세요.")
+                print("   더 빨리 돌리려면: 런타임 메뉴 > 런타임 유형 변경 > GPU 선택 > 저장 후 다시 실행해 주세요.")
                 
             self.model.eval()
             print("✅ Model loaded and ready")
