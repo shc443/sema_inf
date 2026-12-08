@@ -152,7 +152,7 @@ class SemaColabCLI:
             sys.path.append('.')
             from src.sema import VOC_TopicLabeler
 
-            print("🔧 학습된 모델을 불러오는 중입니다. 드라이브에서 읽느라 몇 분 걸릴 수 있으니 기다려 주세요.")
+            print("🔧 학습된 모델을 불러오는 중입니다. 모델 파일이 드라이브에 있으면 코랩 디스크로 먼저 복사하느라 몇 분 걸리며, 진행률이 표시되니 중지하지 말고 기다려 주세요.", flush=True)
             self.model = VOC_TopicLabeler.load_from_checkpoint(
                 checkpoint_path=checkpoint_path,
                 n_classes=len(self.label_columns),
